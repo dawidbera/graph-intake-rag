@@ -12,6 +12,7 @@ from llama_index.core.node_parser import SentenceWindowNodeParser
 from llama_index.core.schema import BaseNode, Document
 from llama_index.vector_stores.postgres import PGVectorStore
 
+from graph_intake.core.telemetry import LLAMAINDEX_INDEXED_NODES
 from graph_intake.db.models import Attachment, EmailMessage, EmailThread
 from graph_intake.db.repositories import IntakeRepository
 from graph_intake.domain import NormalizedAttachment, NormalizedMessage
@@ -120,7 +121,9 @@ class LlamaIndexIngestionPipeline:
                 excluded_llm_metadata_keys=excluded_keys,
                 excluded_embed_metadata_keys=excluded_keys,
             )
-            all_nodes.extend(self._build_nodes(body_doc, f"body:{stored_message.id}:{body_sha}"))
+            body_nodes = self._build_nodes(body_doc, f"body:{stored_message.id}:{body_sha}")
+            LLAMAINDEX_INDEXED_NODES.labels(source_type="email_body").inc(len(body_nodes))
+            all_nodes.extend(body_nodes)
 
         indexed_attachments = 0
         newly_indexed_ids: list[uuid.UUID] = []
@@ -154,7 +157,9 @@ class LlamaIndexIngestionPipeline:
                     excluded_llm_metadata_keys=excluded_keys,
                     excluded_embed_metadata_keys=excluded_keys,
                 )
-                all_nodes.extend(self._build_nodes(att_doc, doc_seed))
+                att_nodes = self._build_nodes(att_doc, doc_seed)
+                LLAMAINDEX_INDEXED_NODES.labels(source_type="attachment").inc(len(att_nodes))
+                all_nodes.extend(att_nodes)
 
             newly_indexed_ids.append(stored_att.id)
             indexed_attachments += 1

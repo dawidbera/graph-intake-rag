@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -20,6 +21,7 @@ from llama_index.llms.openai import OpenAI
 from llama_index.vector_stores.postgres import PGVectorStore
 
 from graph_intake.core.config import Settings
+from graph_intake.core.telemetry import QUERY_LATENCY_SECONDS
 
 _QUERY_MARKER = "Query:"
 _CONTEXT_SPLIT_RE = re.compile(r"Context information is below\.\s*-+\s*", re.IGNORECASE)
@@ -202,7 +204,11 @@ class GroundedQueryEngine:
             vector_store_query_mode="hybrid",
             node_postprocessors=[MetadataReplacementPostProcessor(target_metadata_key="window")],
         )
-        response = await engine.aquery(query_text)
+        started = time.perf_counter()
+        try:
+            response = await engine.aquery(query_text)
+        finally:
+            QUERY_LATENCY_SECONDS.observe(time.perf_counter() - started)
         source_nodes = list(getattr(response, "source_nodes", []) or [])
         citations = _extract_citations(source_nodes)
         answer_text = str(response).strip()

@@ -8,6 +8,7 @@ import uuid
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import PlainTextResponse
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -70,6 +71,12 @@ async def health_check(
         status=overall,
         dependencies={"postgres": pg_status, "graph_api": graph_status},
     )
+
+
+@router.get("/metrics")
+def prometheus_metrics() -> Response:
+    """Expose Prometheus runtime counters and histograms."""
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @router.post(

@@ -11,6 +11,7 @@ from graph_intake.connectors.graph_client import GraphClient
 from graph_intake.connectors.imap_client import ImapClient
 from graph_intake.connectors.matter_router import MatterRouter
 from graph_intake.connectors.webhook_dispatcher import OutboundWebhookDispatcher
+from graph_intake.core.telemetry import SYNC_MESSAGES_TOTAL
 from graph_intake.db.models import Attachment, EmailMessage, EmailThread
 from graph_intake.db.repositories import IntakeRepository
 from graph_intake.domain import (
@@ -98,6 +99,7 @@ class SyncService:
                 continue
 
             synced_count += 1
+            SYNC_MESSAGES_TOTAL.labels(provider=mailbox.provider).inc()
             persisted_atts: list[tuple[Attachment, NormalizedAttachment]] = []
             for att in msg.attachments:
                 stored_att, _ = await self._repo.create_attachment_if_new(
