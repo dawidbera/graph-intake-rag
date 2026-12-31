@@ -92,3 +92,46 @@ class ThreadListResponse(BaseModel):
 
     items: list[ThreadSummary]
     total: int
+
+
+class CitationResponse(BaseModel):
+    """Verifiable source citation returned by semantic queries and draft replies."""
+
+    source_type: str
+    filename: str
+    message_id: str
+    snippet: str
+    score: float
+    page_number: int = 0
+
+
+class QueryRequest(BaseModel):
+    """Tenant-scoped LlamaIndex semantic query request."""
+
+    tenant_id: uuid.UUID
+    matter_ref: str | None = None
+    query: str
+    top_k: int = Field(default=5, ge=1, le=20)
+
+
+class QueryResponse(BaseModel):
+    """Grounded answer with retrieved source citations."""
+
+    answer: str
+    citations: list[CitationResponse]
+
+
+class DraftReplyRequest(BaseModel):
+    """Request to synthesize a grounded email reply draft for a thread."""
+
+    instructions: str
+    save_to_graph_drafts: bool = True
+
+
+class DraftReplyResponse(BaseModel):
+    """Persisted grounded draft reply with optional Microsoft Graph draft ID."""
+
+    draft_id: uuid.UUID
+    external_draft_id: str | None
+    body: str
+    citations: list[CitationResponse]

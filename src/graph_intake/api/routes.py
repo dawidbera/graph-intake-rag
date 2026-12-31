@@ -1,4 +1,4 @@
-"""Core REST endpoints for health, mailboxes, delta sync, webhooks, and threads."""
+"""Core REST endpoints for health, mailboxes, sync, webhooks, queries, and drafts."""
 
 from __future__ import annotations
 
@@ -11,24 +11,31 @@ from fastapi.responses import PlainTextResponse
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from graph_intake.api.deps import get_sync_service
+from graph_intake.api.deps import get_graph_client, get_query_engine, get_sync_service
 from graph_intake.api.schemas import (
+    CitationResponse,
+    DraftReplyRequest,
+    DraftReplyResponse,
     GraphNotificationPayload,
     HealthResponse,
     MailboxCreateRequest,
     MailboxResponse,
+    QueryRequest,
+    QueryResponse,
     SyncTriggerRequest,
     SyncTriggerResponse,
     ThreadListResponse,
     ThreadSummary,
     WebhookAckResponse,
 )
+from graph_intake.connectors.graph_client import GraphClient
 from graph_intake.connectors.sync_service import SyncService
 from graph_intake.core.config import Settings, get_settings
 from graph_intake.db.models import Mailbox
 from graph_intake.db.repositories import IntakeRepository
 from graph_intake.db.session import get_db_session
 from graph_intake.domain import MailboxNotFoundError, ProviderSyncError
+from graph_intake.rag.query_engine import GroundedQueryEngine
 
 router = APIRouter()
 
@@ -191,4 +198,111 @@ async def list_threads(
             for t in threads
         ],
         total=total,
+    )
+
+
+@router.post("/api/v1/query", response_model=QueryResponse)
+async def query_matter_knowledge(
+    payload: QueryRequest,
+    query_engine: GroundedQueryEngine = Depends(get_query_engine),
+) -> QueryResponse:
+    """Run a tenant-isolated LlamaIndex query over indexed emails and attachments."""
+    result = await query_engine.query(
+        tenant_id=payload.tenant_id,
+        query_text=payload.query,
+        matter_ref=payload.matter_ref,
+        top_k=payload.top_k,
+    )
+    return QueryResponse(
+        answer=result.answer,
+        citations=[
+            CitationResponse(
+                source_type=c.source_type,
+                filename=c.filename,
+                message_id=c.message_id,
+                snippet=c.snippet,
+                score=c.score,
+                page_number=c.page_number,
+            )
+            for c in result.citations
+        ],
+    )
+
+
+@router.post(
+    "/api/v1/threads/{thread_id}/draft-reply",
+    response_model=DraftReplyResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_thread_draft_reply(
+    thread_id: uuid.UUID,
+    payload: DraftReplyRequest,
+    session: AsyncSession = Depends(get_db_session),
+    query_engine: GroundedQueryEngine = Depends(get_query_engine),
+    graph_client: GraphClient = Depends(get_graph_client),
+) -> DraftReplyResponse:
+    """Generate a grounded draft reply and optionally push it to Microsoft Graph drafts."""
+    repo = IntakeRepository(session)
+    thread = await repo.get_thread(thread_id)
+    if thread is None:
+        raise HTTPException(status_code=404, detail=f"Thread {thread_id} not found")
+
+    generated = await query_engine.generate_draft_reply(
+        tenant_id=thread.tenant_id,
+        thread_id=thread.id,
+        subject=thread.subject,
+        instructions=payload.instructions,
+        matter_ref=thread.matter_ref,
+    )
+
+    external_draft_id: str | None = None
+    draft_status = "generated"
+    if payload.save_to_graph_drafts and thread.messages and thread.mailbox.provider == "msgraph":
+        latest_message = max(thread.messages, key=lambda m: m.received_at)
+        try:
+            external_draft_id = await graph_client.create_reply_draft(
+                thread.mailbox.email_address,
+                latest_message.external_message_id,
+                generated.answer,
+            )
+            draft_status = "saved_to_graph"
+        except ProviderSyncError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    citation_dicts = [
+        {
+            "source_type": c.source_type,
+            "filename": c.filename,
+            "message_id": c.message_id,
+            "snippet": c.snippet,
+            "score": c.score,
+            "page_number": c.page_number,
+        }
+        for c in generated.citations
+    ]
+    draft = await repo.create_draft_reply(
+        thread_id=thread.id,
+        draft_body=generated.answer,
+        citations=citation_dicts,
+        external_draft_id=external_draft_id,
+        status=draft_status,
+    )
+    await repo.record_audit_event(
+        tenant_id=thread.tenant_id,
+        mailbox_id=thread.mailbox_id,
+        event_type="draft.created",
+        details={
+            "thread_id": str(thread.id),
+            "draft_id": str(draft.id),
+            "external_draft_id": external_draft_id,
+            "status": draft_status,
+        },
+    )
+    await session.commit()
+
+    return DraftReplyResponse(
+        draft_id=draft.id,
+        external_draft_id=external_draft_id,
+        body=draft.draft_body,
+        citations=[CitationResponse(**item) for item in citation_dicts],
     )

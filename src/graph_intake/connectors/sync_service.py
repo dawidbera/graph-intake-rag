@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from graph_intake.connectors.graph_client import GraphClient
 from graph_intake.connectors.imap_client import ImapClient
 from graph_intake.connectors.matter_router import MatterRouter
+from graph_intake.connectors.webhook_dispatcher import OutboundWebhookDispatcher
 from graph_intake.db.models import Attachment, EmailMessage, EmailThread
 from graph_intake.db.repositories import IntakeRepository
 from graph_intake.domain import (
@@ -36,6 +37,7 @@ class SyncService:
         imap_client: ImapClient | None = None,
         matter_router: MatterRouter | None = None,
         ingest_hook: MessageIngestHook | None = None,
+        webhook_dispatcher: OutboundWebhookDispatcher | None = None,
     ) -> None:
         self._session = session
         self._repo = IntakeRepository(session)
@@ -43,6 +45,7 @@ class SyncService:
         self._imap_client = imap_client
         self._matter_router = matter_router or MatterRouter()
         self._ingest_hook = ingest_hook
+        self._webhook_dispatcher = webhook_dispatcher
 
     async def sync_mailbox(self, mailbox_id: uuid.UUID) -> SyncSummary:
         """Run an incremental sync cycle and commit checkpoints only after persistence succeeds."""
@@ -110,6 +113,27 @@ class SyncService:
                 indexed_attachments += await self._ingest_hook(
                     thread, stored_msg, msg, persisted_atts
                 )
+
+            if self._webhook_dispatcher is not None:
+                for _, raw_att in persisted_atts:
+                    dispatched = await self._webhook_dispatcher.dispatch_document_received(
+                        tenant_id=mailbox.tenant_id,
+                        matter_ref=thread.matter_ref,
+                        message_id=stored_msg.id,
+                        sender_email=stored_msg.sender_email,
+                        attachment=raw_att,
+                    )
+                    if dispatched:
+                        await self._repo.record_audit_event(
+                            tenant_id=mailbox.tenant_id,
+                            mailbox_id=mailbox.id,
+                            event_type="webhook.dispatched",
+                            details={
+                                "event": "intake.document.received",
+                                "filename": raw_att.filename,
+                                "sha256": raw_att.sha256,
+                            },
+                        )
 
         delta_updated = False
         if batch.next_delta_link and (

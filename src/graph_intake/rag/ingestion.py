@@ -95,6 +95,16 @@ class LlamaIndexIngestionPipeline:
         }
 
         body = normalized_message.body_text.strip()
+        excluded_keys = [
+            "tenant_id",
+            "mailbox_id",
+            "thread_id",
+            "message_id",
+            "internet_message_id",
+            "content_sha256",
+            "window",
+            "original_text",
+        ]
         if body:
             body_sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
             body_doc = Document(
@@ -107,6 +117,8 @@ class LlamaIndexIngestionPipeline:
                     "page_number": 0,
                     "content_sha256": body_sha,
                 },
+                excluded_llm_metadata_keys=excluded_keys,
+                excluded_embed_metadata_keys=excluded_keys,
             )
             all_nodes.extend(self._build_nodes(body_doc, f"body:{stored_message.id}:{body_sha}"))
 
@@ -139,6 +151,8 @@ class LlamaIndexIngestionPipeline:
                         "page_number": sec.page_number,
                         "content_sha256": raw_att.sha256,
                     },
+                    excluded_llm_metadata_keys=excluded_keys,
+                    excluded_embed_metadata_keys=excluded_keys,
                 )
                 all_nodes.extend(self._build_nodes(att_doc, doc_seed))
 
