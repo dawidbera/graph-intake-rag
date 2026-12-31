@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: graphintake
+          POSTGRES_PASSWORD: graphintake
+          POSTGRES_DB: graphintake
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U graphintake -d graphintake"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+asyncpg://graphintake:graphintake@localhost:5432/graphintake
+      SYNC_DATABASE_URL: postgresql+psycopg://graphintake:graphintake@localhost:5432/graphintake
+      GRAPH_BASE_URL: http://localhost:8090/v1.0
+      GRAPH_AUTHORITY_URL: http://localhost:8090
+      GRAPH_USE_MOCK_TOKEN: "true"
+      LLM_PROVIDER: mock
+      EMBEDDING_PROVIDER: mock
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+      - name: Lint and format check
+        run: |
+          ruff check src tests mock_graph scripts
+          ruff format --check src tests mock_graph scripts
+      - name: Strict typecheck
+        run: mypy --strict src
+      - name: Start Mock Microsoft Graph server
+        run: |
+          uvicorn mock_graph.app:app --host 127.0.0.1 --port 8090 &
+          sleep 2
+      - name: Run unit and integration tests
+        run: pytest -q
