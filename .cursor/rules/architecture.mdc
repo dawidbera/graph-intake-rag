@@ -1,0 +1,13 @@
+---
+description: GraphIntake RAG architecture, typing, and RAG isolation rules
+globs: src/**/*.py, mock_graph/**/*.py, tests/**/*.py
+alwaysApply: true
+---
+
+# Architecture & Quality Rules
+
+1. **Strict Typing:** All code under `src/` must pass `mypy --strict`. Use Pydantic v2 models for external contracts and SQLAlchemy 2.x `Mapped[...]` annotations for persistence.
+2. **Tenant Isolation:** Every LlamaIndex node and query filter MUST include `tenant_id`. Cross-tenant data leakage is a critical defect.
+3. **Idempotent Ingestion:** Email sync must deduplicate via `(mailbox_id, internet_message_id)` and advance `sync_checkpoints.delta_link` only after database and vector persistence commit.
+4. **Offline Determinism:** Every LLM/embedding integration must support the zero-cost `mock` provider so tests and local Docker Compose run without cloud API keys.
+5. **Docstrings & Why Comments:** Document every class and function with concise docstrings, and comment non-obvious invariants or locking/checkpoint assumptions.
